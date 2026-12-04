@@ -88,6 +88,20 @@ def export_assembly(
     return json.loads((destination / "source.json").read_text(encoding="utf-8"))
 
 
+def _radial_sag_field(gmsh, assembly, face, factor):
+    """Size sqrt(factor * r) on one face: chord sag of a ring of radius r stays
+    at factor / 8 mm, so outer parts need not take the size of the inner edge."""
+    cx, cy, _ = assembly.parts[0][1]
+    field = gmsh.model.mesh.field.add("MathEval")
+    gmsh.model.mesh.field.setString(
+        field, "F", f"Sqrt({factor} * (Sqrt((x - {cx})^2 + (y - {cy})^2) + 0.5))"
+    )
+    restricted = gmsh.model.mesh.field.add("Restrict")
+    gmsh.model.mesh.field.setNumber(restricted, "InField", field)
+    gmsh.model.mesh.field.setNumbers(restricted, "SurfacesList", [face])
+    return restricted
+
+
 def _worker(stage):
     import gmsh
     import numpy as np
@@ -294,7 +308,14 @@ def _worker(stage):
         gmsh.model.addPhysicalGroup(2, list(rigid_roles.values()), 1 + len(patches))
         gmsh.option.setNumber("Mesh.MeshSizeMin", request["mesh_size_mm"])
         gmsh.option.setNumber("Mesh.MeshSizeMax", request["mesh_size_mm"])
-        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 64)
+        from .phase_plug import ContourPlug
+
+        contour = any(isinstance(p, ContourPlug) for p in assembly.phase_plugs)
+        # A free-outline plug needs sizes far below the mesh near its gap; as
+        # the global floor, they would let curvature sizing refine every
+        # surface. Its faces, the wall and the source take sag-based sizes
+        # instead (below), and curvature sizing stays off.
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0 if contour else 64)
         gmsh.option.setNumber("Mesh.Algorithm", 6)
         gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
         gmsh.option.setNumber("Mesh.Binary", 0)
@@ -311,10 +332,17 @@ def _worker(stage):
                 restricted, "SurfacesList", [rigid_roles[role]]
             )
             fields.append(restricted)
+            if contour and (role == "horn-wall" or role.startswith("plug/")):
+                fields.append(_radial_sag_field(gmsh, assembly, rigid_roles[role], 0.4 if role == "horn-wall" else
+                                                0.6))
         for identifier, c, i, _, _ in assembly.patches:
-            if c.segments[i].kind != "arc":
+            if c.segments[i].kind != "arc" and not contour:
                 continue
-            target = min(request["mesh_size_mm"], math.sqrt(8 * 0.02 * c.arc(i)[0]))
+            target = request["mesh_size_mm"]
+            if contour:
+                fields.append(_radial_sag_field(gmsh, assembly, patch_faces[identifier], 0.6))
+            if c.segments[i].kind == "arc":
+                target = min(target, math.sqrt(8 * 0.02 * c.arc(i)[0]))
             targets.append(target)
             constant = gmsh.model.mesh.field.add("MathEval")
             gmsh.model.mesh.field.setString(constant, "F", str(target))
@@ -328,7 +356,8 @@ def _worker(stage):
             minimum = gmsh.model.mesh.field.add("Min")
             gmsh.model.mesh.field.setNumbers(minimum, "FieldsList", fields)
             gmsh.model.mesh.field.setAsBackgroundMesh(minimum)
-            gmsh.option.setNumber("Mesh.MeshSizeMin", min(targets))
+            # Radial sag sizes fall below every constant target near the axis.
+            gmsh.option.setNumber("Mesh.MeshSizeMin", min(targets + ([0.2] if contour else [])))
         gmsh.model.mesh.generate(2)
         for face in faces:
             lo, hi = gmsh.model.getParametrizationBounds(2, face)

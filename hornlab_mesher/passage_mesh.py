@@ -64,12 +64,29 @@ def enclosure_planar_facets(assembly, facets):
     return mask
 
 
+def _near_contour_plug(assembly, facets, origin, gap):
+    """Facets within reach of a free-outline plug's passage, or None for other plugs."""
+    from .phase_plug import ContourPlug, line_distance
+
+    plugs = [p for p in assembly.phase_plugs if isinstance(p, ContourPlug)]
+    if not plugs or not len(facets):
+        return None
+    reach = 3 * gap + 10
+    centroids = facets.mean(axis=1)
+    distance = np.minimum.reduce([line_distance(a, b, centroids, origin)
+                                  for p in plugs for a, b in p.edges.values()])
+    return distance <= reach
+
+
 def facet_bound(facets, distance, tolerance):
     """Whole-facet bound using exact finite surfaces and a Lipschitz cover."""
     if not len(facets):
         raise ValueError("passage surface is empty")
     worst = 0.0
-    for n in (8, 32, 128, 256):
+    for n in (8, 32, 128, 256, 1024, 2048):
+        if n > 256 and len(facets) > 64:
+            # Finer lattices only for the odd facet just under the tolerance.
+            break
         uv = np.asarray(
             [(a / n, b / n) for a in range(n + 1) for b in range(n + 1 - a)]
         )
@@ -187,11 +204,16 @@ def certify_passage_mesh(assembly, points_mm, triangles, source_tags):
             rigid_facets = rigid_facets[
                 ~enclosure_planar_facets(assembly, rigid_facets)
             ]
+            near = _near_contour_plug(assembly, rigid_facets, origin, gap)
+            if near is not None:
+                # Only walls facing a free-outline plug bound its passage; the
+                # rest of the enclosure keeps the consumer's own 0.15 mm check.
+                rigid_facets = rigid_facets[near]
             bound = facet_bound(
                 rigid_facets,
                 lambda p, fns=rigid_fns: np.minimum.reduce([fn(p) for fn in fns]),
                 tolerance,
-            )
+            ) if len(rigid_facets) else 0.0
             for key, c, i, _, _ in assembly.patches:
                 if c.segments[i].role != "moving":
                     continue
@@ -200,6 +222,11 @@ def certify_passage_mesh(assembly, points_mm, triangles, source_tags):
                 candidates = facets[
                     np.max(assembly.patch_distance(key, facets), axis=1) <= 1e-6
                 ]
+                near = _near_contour_plug(assembly, candidates, origin, gap)
+                if near is not None:
+                    candidates = candidates[near]
+                    if not len(candidates):
+                        continue
                 a, b = c.points[i : i + 2]
                 origin_patch = next(p[3] for p in assembly.patches if p[0] == key)
                 if c.segments[i].kind == "line" and a.z_mm == b.z_mm:

@@ -396,6 +396,8 @@ def surface_targets(assembly, mesh_size_mm, refinement=1):
     """Local refinement of facing walls; leave remote enclosure faces coarse."""
     gap = min(validate_passages(assembly).values()) if assembly.phase_plugs else None
     tolerance = min(0.15, gap / 10) if gap is not None else 0.15
+    if any(isinstance(p, ContourPlug) for p in assembly.phase_plugs):
+        return _contour_targets(assembly, mesh_size_mm, refinement, tolerance)
     targets = {
         role: min(
             mesh_size_mm,
@@ -437,6 +439,36 @@ def surface_targets(assembly, mesh_size_mm, refinement=1):
         else target
         for role, target in targets.items()
     }
+
+
+def _contour_targets(assembly, mesh_size_mm, refinement, tolerance):
+    """Refine a free-outline plug and its surroundings by local clearance.
+
+    The plug is usually close to the diaphragm only along its underside, and
+    far from a horn wall it never faces, so each plug edge takes a third of its
+    own clearance; the horn wall keeps the sag-based size of a plain horn
+    unless the plug comes within three of its triangles.
+    """
+    if type(refinement) is not int or refinement not in (1, 2, 4):
+        raise control_refusal('passage refinement must be 1, 2 or 4', 'Phase plug and annular vanes', 'Choose Standard, 2× finer or 4× finer in Passage refinement.', message='Passage refinement must be 1, 2 or 4.')
+    plug = assembly.phase_plugs[0]
+    clearances = _contour_clearances(assembly, plug)
+    # The size a plain attached horn takes; consumers that remesh with one size
+    # per face (WG) rely on it. The mesher adds a finer radial size near the throat.
+    throat = min(p[0] for p in assembly.horn_wall.poles_mm)
+    wall = min(mesh_size_mm, math.sqrt(8 * 0.1 * throat), clearances["horn-wall"] / 3)
+    targets = {"horn-wall": wall / refinement}
+    chords, sag = source_chords(assembly.horn)
+    wall_chords = [(tuple(c[0]), tuple(c[1])) for c in assembly.horn_wall.chords]
+    for role, (a, b) in plug.edges.items():
+        local = min(_segment_set_distance([(a, b)], chords) - sag,
+                    _segment_set_distance([(a, b)], wall_chords),
+                    assembly.horn_length_mm - max(a[1], b[1]))
+        positive = [v for v in (a[0], b[0]) if v > 0]
+        # Chord sag on the face's smallest ring stays at 0.075 mm.
+        targets[role] = min(mesh_size_mm, local / 3,
+                            math.sqrt(0.6 * max(min(positive), 0.5))) / refinement
+    return targets
 
 
 def passage_contract(assembly):
