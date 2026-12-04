@@ -248,19 +248,7 @@ def certify_passage_mesh(assembly, points_mm, triangles, source_tags):
                 lambda p, fns=fns: np.minimum.reduce([fn(p) for fn in fns]),
                 tolerance,
             )
-            expected_volume = (
-                math.pi
-                * (body.z1_mm - body.z0_mm)
-                / 3
-                * (
-                    body.outer0_mm**2
-                    + body.outer0_mm * body.outer1_mm
-                    + body.outer1_mm**2
-                    - body.inner0_mm**2
-                    - body.inner0_mm * body.inner1_mm
-                    - body.inner1_mm**2
-                )
-            )
+            expected_volume = body.volume_mm3
             # Whole-facet approximation gives a shell error; retain measured
             # volume rather than impose a mesh-independent relative threshold.
         if euler != expected_euler:
