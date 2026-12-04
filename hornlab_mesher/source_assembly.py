@@ -177,7 +177,7 @@ class SourceAssembly:
         version, frame = value.pop("version", None), value.pop("frame", None)
         if type(version) is not int or version not in (1, 2) or frame != "aligned-z-mm-v1":
             raise ValueError("unsupported native assembly version or frame")
-        from .phase_plug import PhasePlug
+        from .phase_plug import make_plug
         if version == 1 and ("horn_wall" in value or value.get("woofer") is None):
             raise ValueError("general horn or horn-only assembly requires version 2")
         if "horn_wall" in value:
@@ -185,7 +185,7 @@ class SourceAssembly:
             value["horn_wall"] = GeneralHornWall.from_dict(value["horn_wall"])
 
         if "phase_plugs" in value:
-            value["phase_plugs"] = tuple(PhasePlug(**p) for p in value["phase_plugs"])
+            value["phase_plugs"] = tuple(make_plug(p) for p in value["phase_plugs"])
         return cls(
             **{
                 **value,
